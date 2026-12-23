@@ -1,0 +1,9 @@
+# Foundry build artifacts
+out/
+cache/
+broadcast/
+
+# Local secrets / environment
+.env
+.env.*
+!.env.example

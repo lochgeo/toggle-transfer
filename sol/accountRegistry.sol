@@ -1,28 +1,69 @@
-pragma solidity ^0.4.4;
+// SPDX-License-Identifier: GPL-3.0-only
+pragma solidity ^0.8.24;
 
-contract accountRegistry {
-    
+/// @title accountRegistry
+/// @notice A name → account-details registry. The first caller to claim a
+///         name owns its record and is the only one who can delete it;
+///         after deletion the name can be claimed again.
+/// @dev Modernised from the original Solidity 0.4 version. The original
+///      had no way to read a record back (the mapping was private with
+///      no getter) and deletion left the old strings in storage; both
+///      are fixed here. See README.md.
+contract AccountRegistry {
     struct RegistryEntry {
         address owner;
         string accNumber;
         string accName;
     }
 
-    mapping ( string => RegistryEntry ) m_records;
+    /// @dev `owner == address(0)` means "no record under this name".
+    mapping(string => RegistryEntry) private records;
 
-    function addRecord(string _name, string _accNumber, string _accName) returns (bool _success) {
-        if (m_records[_name].owner == 0) {
-            m_records[_name].owner = msg.sender;
-            m_records[_name].accNumber = _accNumber;
-            m_records[_name].accName = _accName;
+    /// @notice Emitted when a name is claimed.
+    event RecordAdded(string indexed name, address indexed owner);
+
+    /// @notice Emitted when a record is deleted.
+    event RecordDeleted(string indexed name, address indexed owner);
+
+    /// @notice Claim `_name` for the caller, storing the given details.
+    /// @return _success False (with no state change) if the name is
+    ///         already taken; true if the record was stored.
+    function addRecord(string calldata _name, string calldata _accNumber, string calldata _accName)
+        external
+        returns (bool _success)
+    {
+        require(bytes(_name).length > 0, "name is empty");
+
+        if (records[_name].owner == address(0)) {
+            records[_name] = RegistryEntry(msg.sender, _accNumber, _accName);
+            emit RecordAdded(_name, msg.sender);
             _success = true;
+        } else {
+            _success = false;
         }
-        else _success = false;
     }
 
-    function deleteRecord(string _name) {
-        if (m_records[_name].owner == msg.sender) {
-            m_records[_name].owner = 0;
+    /// @notice Delete the record under `_name`. Only its owner can do so;
+    ///         calls from anyone else are silently ignored (as in the
+    ///         original). Deleting clears the stored strings too, so a
+    ///         re-claimed name never exposes the previous owner's data.
+    function deleteRecord(string calldata _name) external {
+        if (records[_name].owner == msg.sender) {
+            address owner = records[_name].owner;
+            delete records[_name];
+            emit RecordDeleted(_name, owner);
         }
+    }
+
+    /// @notice Read back the record stored under `_name`.
+    /// @dev Returns `owner == address(0)` and empty strings when no
+    ///      record exists under that name.
+    function getRecord(string calldata _name)
+        external
+        view
+        returns (address owner, string memory accNumber, string memory accName)
+    {
+        RegistryEntry storage entry = records[_name];
+        return (entry.owner, entry.accNumber, entry.accName);
     }
 }

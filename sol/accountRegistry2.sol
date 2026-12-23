@@ -1,170 +1,177 @@
-pragma solidity ^0.4.0;
+// SPDX-License-Identifier: GPL-3.0-only
+pragma solidity ^0.8.24;
 
-contract accountRegistry2{
-    
-    struct acc_det{
-        string ac_num;
-        string ac_name;
+/// @title accountRegistry2
+/// @notice Lets a seller register account numbers and authorise buyers
+///         (identified by email) against them. Authorisation is proven
+///         by storing a hash of `(seller, buyer email, account number)`
+///         on-chain; anyone can later ask {ViewAccount} whether a given
+///         triple was authorised.
+///
+/// @dev Modernised from the original Solidity 0.4 version. The authorise/
+///      verify scheme is unchanged, including its caveat: the hash is
+///      derived only from values anyone who knows them can recompute
+///      (seller address, buyer email, account number), so it proves a
+///      seller authorised that exact triple — it is not a secret-bearing
+///      credential. See README.md ("Security notes").
+///
+///      Function names keep their original capitalisation so existing
+///      callers' selectors keep working.
+contract AccountRegistry2 {
+    struct AccDet {
+        string acNum;
+        string acName;
     }
-    
-    struct t_hashes{
-        bytes32 t_hashKey;
-    }
-    
-    mapping(address => acc_det[]) accountsMap;
-    mapping(address => t_hashes[]) t_hashMap;
 
+    struct THashes {
+        bytes32 tHashKey;
+    }
+
+    /// @dev Accounts registered by each seller.
+    mapping(address => AccDet[]) private accountsMap;
+
+    /// @dev Authorisation hashes granted by each seller. Revoked entries
+    ///      are zeroed in place (tombstones), never removed.
+    mapping(address => THashes[]) private tHashMap;
+
+    /// @notice Emitted with the textual outcome of every operation.
     event NotifyResult(address seller, string result);
-        
-    function StoreAccount(address seller, string account_number, string account_name) returns(string result) {  
-        
-        if(msg.sender != seller) {
-            throw;
-        }
-        
-        uint accountsMapLen = accountsMap[msg.sender].length;
-        
-        if (accountsMapLen != 0) {
-            for(uint i = 0; i <= accountsMapLen-1; i++) {
-                int matchKey = Compare(account_number, accountsMap[msg.sender][i].ac_num);
-                if (matchKey == 0){
-                    result = "Account already registered";
-                    NotifyResult(seller, result);
-                    return result;
-                }
-                else 
-                    continue;
+
+    /// @notice Register `_accountNumber` for the seller.
+    /// @dev Only the seller themself may call. Re-registering an
+    ///      already-known account number is reported, not stored twice.
+    function StoreAccount(address seller, string calldata accountNumber, string calldata accountName)
+        external
+        returns (string memory result)
+    {
+        require(msg.sender == seller, "only the seller can store accounts");
+
+        uint256 accountsLen = accountsMap[msg.sender].length;
+        for (uint256 i = 0; i < accountsLen; i++) {
+            if (_isEqual(accountNumber, accountsMap[msg.sender][i].acNum)) {
+                result = "Account already registered";
+                emit NotifyResult(seller, result);
+                return result;
             }
         }
 
-        accountsMap[msg.sender].push(acc_det(account_number, account_name));
+        accountsMap[msg.sender].push(AccDet(accountNumber, accountName));
         result = "Account registered";
-        NotifyResult(seller, result);
+        emit NotifyResult(seller, result);
         return result;
     }
-    
-    function Authorize(address seller, string buyer_email, string account_number) returns(string result) {
 
-        result = toString(seller);
-        NotifyResult(seller, result);
+    /// @notice Authorise `_buyerEmail` for `_accountNumber`.
+    /// @dev Only the seller themself may call, and only for account
+    ///      numbers they have registered.
+    function Authorize(address seller, string calldata buyerEmail, string calldata accountNumber)
+        external
+        returns (string memory result)
+    {
+        require(msg.sender == seller, "only the seller can authorise");
 
-        if(msg.sender != seller) {
-            throw;
-        }
-
-        bytes32 current_hash;
-        uint accountsMapLen = accountsMap[msg.sender].length;
-        
-        //Seller does not have any accounts, exit
-        if (accountsMapLen == 0) { 
+        uint256 accountsLen = accountsMap[msg.sender].length;
+        if (accountsLen == 0) {
             result = "No Accounts";
-            NotifyResult(seller, result);
+            emit NotifyResult(seller, result);
             return result;
-         }
+        }
 
-        //Loop through seller's accounts
-        for(uint i = 0; i <= accountsMapLen-1; i++){
-            
-            //Match input account number with seller's list
-            int matchKey = Compare(account_number, accountsMap[msg.sender][i].ac_num);
-
-            //If match found
-            if(matchKey == 0){
-                              
-                current_hash =  sha3(seller, buyer_email, account_number);
-                uint t_hashLen = t_hashMap[msg.sender].length;
-                
-                t_hashMap[msg.sender].push(t_hashes(current_hash));
+        // Loop through the seller's accounts looking for a match.
+        for (uint256 i = 0; i < accountsLen; i++) {
+            if (_isEqual(accountNumber, accountsMap[msg.sender][i].acNum)) {
+                bytes32 currentHash = _authHash(seller, buyerEmail, accountNumber);
+                tHashMap[msg.sender].push(THashes(currentHash));
                 result = "Buyer Authorised";
-                NotifyResult(seller, result);
+                emit NotifyResult(seller, result);
                 return result;
             }
         }
+
         result = "Buyer Not Authorised";
-        NotifyResult(seller, result);
-        return result; 
-    }   
-    
-    function ViewAccount(address seller, string buyer_email, string account_number) returns(string result) {
-        bytes32 current_hash;
-
-        current_hash = sha3(seller, buyer_email, account_number);
-
-        //Seller has not provided any authorisations
-        if (t_hashMap[seller].length == 0) { return "No Authorisation"; }
-
-        //Loop through seller's authorisations for a match
-        for(uint i = 0; i <= t_hashMap[seller].length - 1; i++) {
-
-            if (current_hash == t_hashMap[seller][i].t_hashKey) {
-                result = "Valid account";
-                NotifyResult(seller, result);
-                return result;
-            }            
-        }
-        result = "Account not Valid";
-        NotifyResult(seller, result);
+        emit NotifyResult(seller, result);
         return result;
     }
-    
-    function Revoke(address seller, string buyer_email, string account_number) returns(string result) {
 
-        if(msg.sender != seller) {
-            throw;
+    /// @notice Check whether `(seller, buyerEmail, accountNumber)` was
+    ///         authorised. Callable by anyone (e.g. the buyer).
+    function ViewAccount(address seller, string calldata buyerEmail, string calldata accountNumber)
+        external
+        returns (string memory result)
+    {
+        bytes32 currentHash = _authHash(seller, buyerEmail, accountNumber);
+
+        // Seller has not provided any authorisations.
+        uint256 hashesLen = tHashMap[seller].length;
+        if (hashesLen == 0) {
+            return "No Authorisation";
         }
 
-        bytes32 current_hash;
-        int accountFound = 0;
-
-        current_hash = sha3(seller, buyer_email, account_number);
-        
-        //Seller has not provided any authorisations
-        if (t_hashMap[seller].length == 0) { 
-            result = "No Authorisation to be revoked";
-            NotifyResult(seller, result);
-            return result;
-        } 
-        
-        //Loop through seller's authorisations for a match
-        for(uint i = 0; i <= t_hashMap[seller].length-1; i++) {
-            if (current_hash == t_hashMap[seller][i].t_hashKey) {
-                t_hashMap[seller][i].t_hashKey = "";
-                result = "Authorization revoked";
-                NotifyResult(seller, result);
+        // Loop through the seller's authorisations for a match.
+        for (uint256 i = 0; i < hashesLen; i++) {
+            if (currentHash == tHashMap[seller][i].tHashKey) {
+                result = "Valid account";
+                emit NotifyResult(seller, result);
                 return result;
             }
         }
-        result = "No Authorisation to be revoked";
-        NotifyResult(seller, result);
+
+        result = "Account not Valid";
+        emit NotifyResult(seller, result);
         return result;
     }
 
-    function Compare(string _a, string _b) private returns (int) {
-        bytes memory a = bytes(_a);
-        bytes memory b = bytes(_b);
-        uint minLength = a.length;
-        
-        if (b.length < minLength) 
-            minLength = b.length;
-        
-        for (uint i = 0; i < minLength; i ++)
-            if (a[i] < b[i])
-                return -1;
-            else if (a[i] > b[i])
-                return 1;
-        
-        if (a.length < b.length)
-            return -1;
-        else if (a.length > b.length)
-            return 1;
-        else
-            return 0;
+    /// @notice Revoke a previously granted authorisation.
+    /// @dev Only the seller themself may call. The matching entry is
+    ///      zeroed (the original assigned an empty string literal to a
+    ///      bytes32); the array slot is kept as a tombstone.
+    function Revoke(address seller, string calldata buyerEmail, string calldata accountNumber)
+        external
+        returns (string memory result)
+    {
+        require(msg.sender == seller, "only the seller can revoke");
+
+        bytes32 currentHash = _authHash(seller, buyerEmail, accountNumber);
+
+        // Seller has not provided any authorisations.
+        uint256 hashesLen = tHashMap[seller].length;
+        if (hashesLen == 0) {
+            result = "No Authorisation to be revoked";
+            emit NotifyResult(seller, result);
+            return result;
+        }
+
+        // Loop through the seller's authorisations for a match.
+        for (uint256 i = 0; i < hashesLen; i++) {
+            if (currentHash == tHashMap[seller][i].tHashKey) {
+                delete tHashMap[seller][i].tHashKey;
+                result = "Authorization revoked";
+                emit NotifyResult(seller, result);
+                return result;
+            }
+        }
+
+        result = "No Authorisation to be revoked";
+        emit NotifyResult(seller, result);
+        return result;
     }
 
-    function toString(address x) private returns (string) {
-        bytes memory b = new bytes(20);
-        for (uint i = 0; i < 20; i++)
-            b[i] = byte(uint8(uint(x) / (2**(8*(19 - i)))));
-        return string(b);
+    /// @dev The authorisation hash: keccak256 of the packed triple.
+    ///      (0.4's `sha3(a, b, c)` was packed hashing, so this preserves
+    ///      the original semantics.)
+    function _authHash(address seller, string calldata buyerEmail, string calldata accountNumber)
+        private
+        pure
+        returns (bytes32)
+    {
+        return keccak256(abi.encodePacked(seller, buyerEmail, accountNumber));
+    }
+
+    /// @dev String equality. Replaces the original hand-rolled `Compare`
+    ///      (only ever used to test for equality) and the `toString`
+    ///      helper that packed a raw address into a string and was
+    ///      emitted as a "result" before the caller was even checked.
+    function _isEqual(string memory a, string memory b) private pure returns (bool) {
+        return keccak256(bytes(a)) == keccak256(bytes(b));
     }
 }

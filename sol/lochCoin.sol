@@ -1,68 +1,106 @@
-contract MyToken {
-    /* Public variables of the token */
-    string public standard = 'Token 0.1';
+// SPDX-License-Identifier: GPL-3.0-only
+pragma solidity ^0.8.24;
+
+/// @title lochCoin
+/// @notice A minimal ERC-20 token. The creator is credited with the
+///         entire initial supply at deployment.
+/// @dev Modernised from the original Solidity 0.4 `MyToken`. The event is
+///      now the standard ERC-20 `Transfer` (the original used a custom
+///      `notifyTransfer`, which wallets and indexers do not recognise),
+///      `transfer` returns `bool` as the standard requires, and a proper
+///      `approve`/`Approval` pair replaces the misleading
+///      `approveAndCall` (which never actually called the spender).
+contract LochCoin {
+    /// @notice Human-readable token name.
     string public name;
+
+    /// @notice Ticker symbol.
     string public symbol;
+
+    /// @notice Number of decimal places used for display amounts.
     uint8 public decimals;
+
+    /// @notice Total tokens in existence.
     uint256 public totalSupply;
 
-    /* This creates an array with all balances */
-    mapping (address => uint256) public balanceOf;
+    /// @notice Token balance of each account.
+    mapping(address => uint256) public balanceOf;
 
-    /* This creates an array with all allowances granted by token owners */
-    mapping (address => mapping (address => uint256)) public allowance;
+    /// @notice Tokens each spender is allowed to withdraw from an owner.
+    mapping(address => mapping(address => uint256)) public allowance;
 
-    /* This generates a public event on the blockchain that will notify clients */
-    event notifyTransfer(address indexed from, address indexed to, uint256 value);
+    /// @notice Emitted whenever tokens move between accounts.
+    event Transfer(address indexed from, address indexed to, uint256 value);
 
-    /* Initializes contract with initial supply tokens to the creator of the contract */
-    function MyToken(uint256 initialSupply, string tokenName, uint8 decimalUnits, string tokenSymbol) {
-        balanceOf[msg.sender] = initialSupply;              // Give the creator all initial tokens
-        totalSupply = initialSupply;                        // Update total supply
-        name = tokenName;                                   // Set the name for display purposes
-        symbol = tokenSymbol;                               // Set the symbol for display purposes
-        decimals = decimalUnits;                            // Amount of decimals for display purposes
+    /// @notice Emitted whenever an allowance is set or changed.
+    event Approval(address indexed owner, address indexed spender, uint256 value);
+
+    /// @param initialSupply Tokens credited to the deployer.
+    /// @param tokenName     Human-readable name.
+    /// @param decimalUnits  Display decimals.
+    /// @param tokenSymbol   Ticker symbol.
+    constructor(uint256 initialSupply, string memory tokenName, uint8 decimalUnits, string memory tokenSymbol) {
+        balanceOf[msg.sender] = initialSupply;
+        totalSupply = initialSupply;
+        name = tokenName;
+        symbol = tokenSymbol;
+        decimals = decimalUnits;
     }
 
-    /* Send coins */
-    function transfer(address _to, uint256 _value) {
-        if (balanceOf[msg.sender] < _value) 
-            throw;                                           // Check if the sender has enough
-        
-        if (balanceOf[_to] + _value < balanceOf[_to]) 
-            throw;                                           // Check for overflows
-        
-        balanceOf[msg.sender] -= _value;                     // Subtract from the sender
-        balanceOf[_to] += _value;                            // Add the same to the recipient
-        notifyTransfer(msg.sender, _to, _value);             // Notify anyone listening that this transfer took place
-    }
+    /// @notice Send `_value` tokens from the caller to `_to`.
+    /// @return success Always true; failures revert instead.
+    function transfer(address _to, uint256 _value) external returns (bool) {
+        require(_to != address(0), "transfer to the zero address");
+        require(balanceOf[msg.sender] >= _value, "insufficient balance");
 
-    /* Allow another contract to spend some tokens in your behalf */
-    function approveAndCall(address _spender, uint256 _value) returns (bool success) {
-        allowance[msg.sender][_spender] = _value;
+        // Solidity ^0.8 checks arithmetic by default, so the manual
+        // overflow checks of the original are no longer needed.
+        balanceOf[msg.sender] -= _value;
+        balanceOf[_to] += _value;
+
+        emit Transfer(msg.sender, _to, _value);
         return true;
     }
 
-    /* A contract attempts to get the coins */
-    function transferFrom(address _from, address _to, uint256 _value) returns (bool success) {
-        if (balanceOf[_from] < _value) 
-            throw;                                           // Check if the sender has enough
-        
-        if (balanceOf[_to] + _value < balanceOf[_to]) 
-            throw;                                           // Check for overflows
-        
-        if (_value > allowance[_from][msg.sender]) 
-            throw;                                           // Check allowance
-        
-        balanceOf[_from] -= _value;                          // Subtract from the sender
-        balanceOf[_to] += _value;                            // Add the same to the recipient
-        allowance[_from][msg.sender] -= _value;              // Reduce the Allowance
-        notifyTransfer(_from, _to, _value);
+    /// @notice Allow `_spender` to withdraw up to `_value` tokens from
+    ///         the caller's balance via {transferFrom}.
+    /// @dev As with every ERC-20 `approve`, there is a well-known race
+    ///      between a spender using an old allowance and a new one being
+    ///      set; see the ERC-20 specification for details.
+    /// @return success Always true; failures revert instead.
+    function approve(address _spender, uint256 _value) external returns (bool) {
+        return _approve(msg.sender, _spender, _value);
+    }
+
+    /// @notice Formerly the only way to grant an allowance. Kept for
+    ///         compatibility with the original contract; despite the
+    ///         name it does NOT call the spender, it only records the
+    ///         allowance (exactly like {approve}). Prefer {approve}.
+    /// @return success Always true; failures revert instead.
+    function approveAndCall(address _spender, uint256 _value) external returns (bool) {
+        return _approve(msg.sender, _spender, _value);
+    }
+
+    function _approve(address _owner, address _spender, uint256 _value) internal returns (bool) {
+        require(_spender != address(0), "approve to the zero address");
+        allowance[_owner][_spender] = _value;
+        emit Approval(_owner, _spender, _value);
         return true;
     }
 
-    /* This unnamed function is called whenever someone tries to send ether to it */
-    function () {
-        throw;     // Prevents accidental sending of ether
+    /// @notice Move `_value` tokens from `_from` to `_to`, spending the
+    ///         caller's allowance over `_from`'s balance.
+    /// @return success Always true; failures revert instead.
+    function transferFrom(address _from, address _to, uint256 _value) external returns (bool) {
+        require(_to != address(0), "transfer to the zero address");
+        require(balanceOf[_from] >= _value, "insufficient balance");
+        require(_value <= allowance[_from][msg.sender], "insufficient allowance");
+
+        balanceOf[_from] -= _value;
+        balanceOf[_to] += _value;
+        allowance[_from][msg.sender] -= _value;
+
+        emit Transfer(_from, _to, _value);
+        return true;
     }
 }
